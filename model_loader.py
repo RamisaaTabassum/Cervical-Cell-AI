@@ -741,6 +741,94 @@ def compute_gradcam(grad_model, image_batch, class_index):
     return np.clip(cam.numpy(), 0.0, 1.0)
 
 
+
+
+# ============================================================
+# 13B. GRAD-CAM / CBAM ATTENTION OVERLAY
+# ============================================================
+
+def create_gradcam_overlay(image, heatmap, alpha=0.40):
+    """
+    Blend a Grad-CAM or CBAM attention heatmap with the original image.
+
+    Parameters
+    ----------
+    image : PIL.Image or array-like
+        Original RGB image.
+    heatmap : array-like
+        2D activation map, normally in the range [0, 1].
+    alpha : float
+        Heatmap opacity. The original image keeps (1 - alpha) opacity.
+
+    Returns
+    -------
+    numpy.ndarray
+        RGB uint8 image suitable for st.image().
+    """
+    # Convert the source image to RGB safely.
+    if isinstance(image, Image.Image):
+        original = image.convert("RGB")
+    else:
+        image_array = np.asarray(image)
+
+        if image_array.ndim == 2:
+            image_array = np.stack([image_array] * 3, axis=-1)
+        elif image_array.ndim == 3 and image_array.shape[-1] == 4:
+            image_array = image_array[:, :, :3]
+        elif image_array.ndim == 3 and image_array.shape[-1] == 1:
+            image_array = np.repeat(image_array, 3, axis=-1)
+
+        if image_array.ndim != 3 or image_array.shape[-1] != 3:
+            raise ValueError("Overlay source image must be grayscale, RGB, or RGBA.")
+
+        if np.issubdtype(image_array.dtype, np.floating):
+            finite = np.nan_to_num(image_array, nan=0.0, posinf=255.0, neginf=0.0)
+            if finite.size and finite.max() <= 1.0:
+                finite = finite * 255.0
+            image_array = np.clip(finite, 0, 255).astype(np.uint8)
+        else:
+            image_array = np.clip(image_array, 0, 255).astype(np.uint8)
+
+        original = Image.fromarray(image_array, mode="RGB")
+
+    # Validate and normalize the heatmap.
+    heatmap_array = np.asarray(heatmap, dtype=np.float32).squeeze()
+    if heatmap_array.ndim != 2:
+        raise ValueError("Grad-CAM heatmap must be a 2D array.")
+
+    heatmap_array = np.nan_to_num(
+        heatmap_array, nan=0.0, posinf=0.0, neginf=0.0
+    )
+    heatmap_array = np.maximum(heatmap_array, 0.0)
+    maximum = float(heatmap_array.max()) if heatmap_array.size else 0.0
+    if maximum > 0:
+        heatmap_array = heatmap_array / maximum
+
+    # Resize heatmap to the original image dimensions.
+    resampling = getattr(Image, "Resampling", Image)
+    heatmap_image = Image.fromarray(
+        np.uint8(np.clip(heatmap_array, 0.0, 1.0) * 255.0),
+        mode="L"
+    ).resize(original.size, resample=resampling.BILINEAR)
+
+    values = np.asarray(heatmap_image, dtype=np.float32) / 255.0
+
+    # Compact JET-style colour map, implemented with NumPy only.
+    red = np.clip(1.5 - np.abs(4.0 * values - 3.0), 0.0, 1.0)
+    green = np.clip(1.5 - np.abs(4.0 * values - 2.0), 0.0, 1.0)
+    blue = np.clip(1.5 - np.abs(4.0 * values - 1.0), 0.0, 1.0)
+    colour_map = np.stack([red, green, blue], axis=-1) * 255.0
+
+    original_array = np.asarray(original, dtype=np.float32)
+    opacity = float(np.clip(alpha, 0.0, 1.0))
+    overlay = (
+        (1.0 - opacity) * original_array
+        + opacity * colour_map
+    )
+
+    return np.clip(overlay, 0, 255).astype(np.uint8)
+
+
 # ============================================================
 # 14. MODEL INFORMATION
 # ============================================================
