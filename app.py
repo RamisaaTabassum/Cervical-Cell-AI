@@ -46,18 +46,16 @@ st.set_page_config(
 # ============================================================
 
 MODEL_PARAMS = {
-    "teacher": 43294881,
-    "student_kd": 3511327,
-    "student_final_supervised": 3511327,
     "student_small": 1206367
 }
 
 MODEL_LABELS = {
-    "teacher": "Hybrid Teacher",
-    "student_kd": "Final Supervised Student (Notebook-verified)",
-    "student_final_supervised": "Alternative Supervised Checkpoint",
-    "student_small": "MobileNetV3Small"
+    "student_small": "Main Supervised Model — MobileNetV3Small + CBAM"
 }
+
+# Reference parameter count retained from the original research website.
+# The teacher checkpoint itself is not included in this deployment ZIP.
+TEACHER_REFERENCE_PARAMS = 43294881
 
 
 # ============================================================
@@ -239,12 +237,12 @@ if page == "Overview":
 
     c3.metric(
         "Final Test Accuracy",
-        "93.06%"
+        "94.05%"
     )
 
     c4.metric(
         "Student Parameters",
-        "3.51M"
+        "1.21M"
     )
 
     st.divider()
@@ -284,23 +282,25 @@ if page == "Overview":
 
         st.write(
             """
-            **Teacher**
+            **Research Teacher Architecture**
 
             DenseNet201 + InceptionV3 + CBAM
 
-            **Final Selected Supervised Student**
-
-            MobileNetV3Large + CBAM
-            (Notebook-verified checkpoint: student_kd.keras)
-
-            **Alternative Supervised Checkpoint**
-
-            MobileNetV3Large + CBAM
-            (retained for comparison)
-
-            **Additional Lightweight Model**
+            **Main Supervised Model — Deployed**
 
             MobileNetV3Small + CBAM
+
+            **Hyperparameter Optimization**
+
+            45 configurations evaluated. Selected configuration:
+            Adam, learning rate 0.001, batch size 32.
+
+            **Final Independent Test Accuracy**
+
+            94.0496% (569 correct predictions out of 605).
+
+            The final selected model was trained with supervised
+            learning; knowledge distillation was not used for this model.
             """
         )
 
@@ -553,16 +553,18 @@ elif page == "Image Prediction":
                     ):
 
                         st.write(
-                            "Grad-CAM highlights image regions that "
-                            "contribute to the selected model class score. "
-                            "The two views follow the Notebook's Step 9B "
-                            "pre-spatial and post-CBAM analysis."
+                            "Grad-CAM highlights image regions contributing "
+                            "to the predicted class score. This implementation "
+                            "follows the MobileNetV3Small + CBAM procedure in "
+                            "Notebook Step 10: the final spatial feature map "
+                            "after CBAM is used for Grad-CAM, and the CBAM "
+                            "spatial-attention map is displayed separately."
                         )
 
                         try:
 
                             with st.spinner(
-                                "Generating Grad-CAM heatmaps..."
+                                "Generating Grad-CAM and CBAM attention maps..."
                             ):
 
                                 grad_models = get_cached_gradcam_models(
@@ -577,48 +579,58 @@ elif page == "Image Prediction":
                                     result["predicted_index"]
                                 )
 
-                                pre_cam = compute_gradcam(
-                                    grad_models["pre_cbam"],
+                                cam = compute_gradcam(
+                                    grad_models["gradcam"],
                                     processed_for_cam,
                                     predicted_index
                                 )
 
-                                post_cam = compute_gradcam(
-                                    grad_models["post_cbam"],
-                                    processed_for_cam,
-                                    predicted_index
-                                )
-
-                                pre_overlay = create_gradcam_overlay(
+                                cam_overlay = create_gradcam_overlay(
                                     image,
-                                    pre_cam
+                                    cam
                                 )
 
-                                post_overlay = create_gradcam_overlay(
-                                    image,
-                                    post_cam
-                                )
+                                attention_overlay = None
 
-                            cam_col1, cam_col2 = st.columns(2)
+                                if grad_models["attention"] is not None:
+                                    attention_map = grad_models["attention"](
+                                        processed_for_cam,
+                                        training=False
+                                    )
+                                    attention_map = np.asarray(attention_map)[0, :, :, 0]
+                                    attention_overlay = create_gradcam_overlay(
+                                        image,
+                                        attention_map
+                                    )
 
-                            with cam_col1:
+                            if attention_overlay is not None:
+                                cam_col1, cam_col2 = st.columns(2)
+
+                                with cam_col1:
+                                    st.image(
+                                        cam_overlay,
+                                        caption="Grad-CAM — Predicted Class",
+                                        use_container_width=True
+                                    )
+
+                                with cam_col2:
+                                    st.image(
+                                        attention_overlay,
+                                        caption="CBAM Spatial Attention",
+                                        use_container_width=True
+                                    )
+                            else:
                                 st.image(
-                                    pre_overlay,
-                                    caption="Pre-spatial CBAM Grad-CAM",
-                                    use_container_width=True
-                                )
-
-                            with cam_col2:
-                                st.image(
-                                    post_overlay,
-                                    caption="Post-CBAM Grad-CAM",
+                                    cam_overlay,
+                                    caption="Grad-CAM — Predicted Class",
                                     use_container_width=True
                                 )
 
                             st.caption(
-                                "Interpretability aid for research only. "
-                                "Highlighted regions are not proof of "
-                                "clinical relevance or diagnostic validity."
+                                f"Grad-CAM target layer: "
+                                f"{grad_models['target_layer_name']}. "
+                                "Interpretability aid for research only; "
+                                "not clinical evidence or diagnostic validation."
                             )
 
                         except Exception as cam_error:
@@ -1029,57 +1041,34 @@ elif page == "Batch Prediction":
 
 elif page == "Model Comparison":
 
-
     st.markdown(
-        '<div class="section-title">Teacher vs Student Models</div>',
+        '<div class="section-title">Model Architecture Comparison</div>',
         unsafe_allow_html=True
     )
 
     st.write(
-        "Architecture size and parameter comparison."
+        "Parameter-count comparison between the reference hybrid teacher "
+        "architecture and the deployed MobileNetV3Small + CBAM supervised model."
     )
 
-    rows = []
+    main_params = MODEL_PARAMS[FINAL_MODEL_KEY]
+    reduction = (
+        (TEACHER_REFERENCE_PARAMS - main_params)
+        / TEACHER_REFERENCE_PARAMS
+    ) * 100
 
-    teacher_params = MODEL_PARAMS["teacher"]
-
-    for key in MODEL_FILES:
-
-        model_path = MODEL_DIR / MODEL_FILES[key]
-
-        if model_path.is_file():
-
-            file_size = (
-                model_path.stat().st_size
-                / (1024 * 1024)
-            )
-
-            params = MODEL_PARAMS[key]
-
-            reduction = (
-                (teacher_params - params)
-                / teacher_params
-            ) * 100
-
-            rows.append({
-
-                "Model": MODEL_LABELS[key],
-
-                "Parameters": params,
-
-                "Model Size (MiB)": round(
-                    file_size,
-                    2
-                ),
-
-                "Parameter Reduction (%)": round(
-                    reduction,
-                    2
-                )
-
-            })
-
-    comparison_df = pd.DataFrame(rows)
+    comparison_df = pd.DataFrame([
+        {
+            "Model": "Hybrid Teacher (reference)",
+            "Parameters": TEACHER_REFERENCE_PARAMS,
+            "Deployment Status": "Reference only — checkpoint not included"
+        },
+        {
+            "Model": MODEL_LABELS[FINAL_MODEL_KEY],
+            "Parameters": main_params,
+            "Deployment Status": "Available — active prediction model"
+        }
+    ])
 
     st.dataframe(
         comparison_df,
@@ -1087,20 +1076,21 @@ elif page == "Model Comparison":
         hide_index=True
     )
 
-    st.subheader(
-        "Parameter Comparison"
+    st.metric(
+        "Parameter Reduction vs. Hybrid Teacher",
+        f"{reduction:.2f}%"
     )
 
+    st.subheader("Parameter Comparison")
     chart_df = comparison_df[
         ["Model", "Parameters"]
     ].set_index("Model")
-
     st.bar_chart(chart_df)
 
     st.info(
-        "Parameter reduction compares each model "
-        "with the Hybrid Teacher. It does not represent "
-        "measured inference-speed improvement."
+        "This is a parameter-count comparison, not a measured speed or "
+        "latency comparison. Only MobileNetV3Small + CBAM is bundled as an "
+        "executable checkpoint in this website package."
     )
 
 
@@ -1116,112 +1106,154 @@ elif page == "Research Results":
     )
 
     st.write(
-        "Recorded results of the Notebook-selected Final Supervised "
-        "MobileNetV3Large + CBAM checkpoint."
+        "Notebook-reported results for the Main Supervised "
+        "MobileNetV3Small + CBAM model."
     )
 
-    st.info(
-        "The Notebook-verified final checkpoint is stored as "
-        "`student_kd.keras` (a historical filename). It is labelled "
-        "Final Supervised Student in this website. The separate "
-        "`student_final_supervised.keras` file is retained as an "
-        "alternative checkpoint and is not treated as the verified final model."
+    st.success(
+        "Main Supervised Model: MobileNetV3Small + CBAM"
     )
 
-    c1, c2, c3 = st.columns(3)
+    st.subheader("Hyperparameter Optimization")
 
-    c1.metric(
-        "Test Accuracy",
-        "93.0579%"
+    tune_col1, tune_col2, tune_col3 = st.columns(3)
+    tune_col1.metric("Configurations Evaluated", "45 / 45")
+    tune_col2.metric("Best Validation Accuracy", "96.1983%")
+    tune_col3.metric("Best Validation Macro F1", "96.1829%")
+
+    st.write(
+        "The search evaluated five optimizers (Adam, AdamW, "
+        "SGD with Momentum, Adamax, and Adagrad), three learning-rate "
+        "values per optimizer, and batch sizes of 8, 16, and 32. "
+        "Each configuration was trained for up to 20 epochs with "
+        "validation-based early stopping and learning-rate reduction."
     )
 
-    c2.metric(
-        "Macro F1",
-        "93.0364%"
-    )
-
-    c3.metric(
-        "Macro ROC-AUC",
-        "99.2208%"
-    )
-
-    c1, c2, c3 = st.columns(3)
-
-    c1.metric(
-        "Macro Precision",
-        "93.0956%"
-    )
-
-    c2.metric(
-        "Macro Recall",
-        "93.0916%"
-    )
-
-    c3.metric(
-        "MCC",
-        "0.913521"
-    )
-
-    st.divider()
-
-    st.subheader(
-        "Experimental Configuration"
-    )
-
-    research_data = pd.DataFrame({
-
-        "Parameter": [
-
-            "Architecture",
-
-            "Input Resolution",
-
-            "Input Format",
-
-            "Dataset",
-
-            "Number of Classes",
-
-            "Total Parameters",
-
-            "Training Type",
-
-            "Knowledge Distillation"
-
-        ],
-
-        "Value": [
-
-            "MobileNetV3Large + CBAM",
-
-            "300 × 300",
-
-            "RGB 0–255",
-
-            "SIPaKMeD",
-
-            "5",
-
-            "3,511,327",
-
-            "Supervised Learning",
-
-            "Not used in final selected model"
-
-        ]
-
-    })
+    tuning_df = pd.DataFrame([
+        {"Hyperparameter": "Architecture", "Selected value": "MobileNetV3Small + CBAM"},
+        {"Hyperparameter": "Optimizer", "Selected value": "Adam"},
+        {"Hyperparameter": "Learning rate", "Selected value": "0.001"},
+        {"Hyperparameter": "Batch size", "Selected value": "32"},
+        {"Hyperparameter": "Best tuning epoch", "Selected value": "15"},
+        {"Hyperparameter": "Best validation loss", "Selected value": "0.177334"},
+        {"Hyperparameter": "Total completed configurations", "Selected value": "45"}
+    ])
 
     st.dataframe(
-        research_data,
+        tuning_df,
         use_container_width=True,
         hide_index=True
     )
 
     st.caption(
-        "These are recorded Notebook results on "
-        "the 605-image test set. The app does not "
-        "recalculate or modify those results."
+        "The 96.1983% value is the best validation accuracy from the "
+        "hyperparameter search; it is not the independent test accuracy."
+    )
+
+    st.divider()
+    st.subheader("Final Independent Test Performance")
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Test Accuracy", "94.0496%")
+    c2.metric("Macro F1", "93.9813%")
+    c3.metric("Macro ROC-AUC", "99.4661%")
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Macro Precision", "93.9900%")
+    c2.metric("Macro Recall", "94.0398%")
+    c3.metric("Correct Predictions", "569 / 605")
+
+    st.write(
+        "The final model was trained using supervised learning with "
+        "Adam (learning rate 0.001) and batch size 32. The final training "
+        "run stopped early and restored the best validation-loss weights."
+    )
+
+    experimental_data = pd.DataFrame([
+        {"Parameter": "Architecture", "Value": "MobileNetV3Small + CBAM"},
+        {"Parameter": "Input resolution", "Value": "300 × 300"},
+        {"Parameter": "Input format", "Value": "RGB, 0–255 (model includes internal rescaling)"},
+        {"Parameter": "Dataset", "Value": "SIPaKMeD"},
+        {"Parameter": "Number of classes", "Value": "5"},
+        {"Parameter": "Total parameters", "Value": "1,206,367"},
+        {"Parameter": "Serialized model size", "Value": "7.2298 MiB"},
+        {"Parameter": "Training type", "Value": "Supervised learning"},
+        {"Parameter": "Knowledge distillation", "Value": "Not used for the selected final model"}
+    ])
+
+    st.dataframe(
+        experimental_data,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.divider()
+    st.subheader("Confusion Matrix — Test Set")
+
+    confusion_path = Path(__file__).resolve().parent / "results" / "confusion_matrix.csv"
+    normalized_path = Path(__file__).resolve().parent / "results" / "normalized_confusion_matrix.csv"
+
+    if confusion_path.is_file():
+        cm_df = pd.read_csv(confusion_path, index_col=0)
+        st.dataframe(
+            cm_df,
+            use_container_width=True
+        )
+        st.caption(
+            "Rows represent true classes and columns represent predicted classes."
+        )
+    else:
+        st.warning("Confusion matrix CSV is not available in this deployment package.")
+
+    with st.expander("Normalized Confusion Matrix", expanded=False):
+        if normalized_path.is_file():
+            norm_df = pd.read_csv(normalized_path, index_col=0)
+            st.dataframe(
+                norm_df.style.format("{:.3f}"),
+                use_container_width=True
+            )
+        else:
+            st.warning("Normalized confusion matrix CSV is not available.")
+
+    st.divider()
+    st.subheader("Notebook-Generated Grad-CAM Examples")
+
+    gradcam_dir = Path(__file__).resolve().parent / "results" / "gradcam_examples"
+    gradcam_examples = [
+        ("Parabasal", "GradCAM_01_Parabasal.png"),
+        ("Dyskeratotic", "GradCAM_02_Dyskeratotic.png"),
+        ("Metaplastic", "GradCAM_03_Metaplastic.png"),
+        ("Superficial-Intermediate", "GradCAM_04_Superficial_Intermediate.png"),
+        ("Koilocytotic", "GradCAM_05_Koilocytotic.png")
+    ]
+
+    gradcam_cols = st.columns(5)
+    for column, (class_name, filename) in zip(gradcam_cols, gradcam_examples):
+        image_path = gradcam_dir / filename
+        with column:
+            if image_path.is_file():
+                st.image(
+                    str(image_path),
+                    caption=class_name,
+                    use_container_width=True
+                )
+            else:
+                st.caption(f"{class_name}: example unavailable")
+
+    summary_path = gradcam_dir / "GRADCAM_SUMMARY.csv"
+    if summary_path.is_file():
+        with st.expander("Grad-CAM example prediction summary", expanded=False):
+            gradcam_summary = pd.read_csv(summary_path)
+            st.dataframe(
+                gradcam_summary,
+                use_container_width=True,
+                hide_index=True
+            )
+
+    st.warning(
+        "This website presents research results for academic demonstration. "
+        "The model is not a medical diagnostic device and must not be used "
+        "to make clinical decisions."
     )
 
 
@@ -1237,13 +1269,14 @@ elif page == "About Project":
 
     st.write(
         """
-        This platform demonstrates the deployment
-        of deep learning models for cervical cell
-        image classification.
+        This platform demonstrates a supervised
+        cervical cell image classification model.
 
-        The research explores hybrid teacher
-        architectures, CBAM attention mechanisms,
-        and lightweight student networks.
+        The deployed Main Supervised Model is
+        MobileNetV3Small + CBAM, selected after
+        a 45-configuration hyperparameter search.
+        The final independent test accuracy recorded
+        in the research Notebook is 94.0496%.
         """
     )
 
@@ -1269,13 +1302,15 @@ elif page == "About Project":
 
         2. Hybrid teacher architecture
 
-        3. Knowledge distillation experiment
+        3. MobileNetV3Small + CBAM architecture
 
-        4. Lightweight student evaluation
+        4. Hyperparameter optimization (45 configurations)
 
-        5. Final supervised student selection
+        5. Final supervised training and independent test evaluation
 
-        6. Deployment and inference demonstration
+        6. Grad-CAM and CBAM spatial-attention visualization
+
+        7. Deployment and inference demonstration
         """
     )
 

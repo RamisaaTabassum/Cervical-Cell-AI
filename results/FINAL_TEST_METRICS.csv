@@ -1,0 +1,2 @@
+Architecture,Training_Type,Optimizer,Learning_Rate,Batch_Size,Accuracy,Macro_Precision,Macro_Recall,Macro_F1,Macro_AUC,Correct_Predictions,Test_Images,Parameters,Actual_Model_Size_MiB,Final_Training_Restored_Best_Epoch
+MobileNetV3Small + CBAM,Supervised_No_KD,Adam,0.001,32,94.0496,93.99,94.0398,93.9813,99.4661,569,605,1206367,7.2298,9

@@ -1,0 +1,6 @@
+Image_Index,True_Class,Predicted_Class,Confidence,Correct,GradCAM_File
+0,Parabasal,Parabasal,0.9999527931213379,True,GradCAM_01_Parabasal.png
+1,Dyskeratotic,Dyskeratotic,0.9979009628295898,True,GradCAM_02_Dyskeratotic.png
+2,Metaplastic,Metaplastic,0.4999725818634033,True,GradCAM_03_Metaplastic.png
+3,Superficial-Intermediate,Superficial-Intermediate,0.999971866607666,True,GradCAM_04_Superficial_Intermediate.png
+4,Koilocytotic,Koilocytotic,0.9955418705940247,True,GradCAM_05_Koilocytotic.png

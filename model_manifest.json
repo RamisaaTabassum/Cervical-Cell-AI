@@ -1,0 +1,28 @@
+{
+  "project": "Cervical Cell AI",
+  "main_supervised_model": "MobileNetV3Small + CBAM",
+  "model_file": "models/FINAL_MobileNetV3Small_CBAM.keras",
+  "backup_weights_file": "models/best.weights.h5",
+  "model_name_in_keras_config": "Student_MobileNetV3Small_CBAM",
+  "input_shape": [
+    null,
+    300,
+    300,
+    3
+  ],
+  "output_classes": 5,
+  "parameters": 1206367,
+  "class_order": [
+    "Parabasal",
+    "Dyskeratotic",
+    "Metaplastic",
+    "Superficial-Intermediate",
+    "Koilocytotic"
+  ],
+  "checkpoint_sha256": "b21b87544fbc9cce655e0425aa217aeea904b27609c0bc64b26b29468957618f",
+  "backup_weights_sha256": "365d88b86ce00a266faa6179591beb7c3145f3b203d5b512b9e3395089b37f56",
+  "backup_and_model_weight_arrays_identical": true,
+  "test_metrics_source": "Cervical_cancer_qpain(6).ipynb, Step 9",
+  "hyperparameter_search_source": "Cervical_cancer_qpain(6).ipynb, Step 8",
+  "gradcam_source": "Cervical_cancer_qpain(6).ipynb, Step 10"
+}

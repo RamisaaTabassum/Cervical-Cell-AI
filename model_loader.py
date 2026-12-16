@@ -3,11 +3,8 @@
 # MODEL LOADER
 # Cervical Cell Classification Deployment System
 #
-# Models:
-# 1. Hybrid Teacher
-# 2. Knowledge Distillation Student
-# 3. Final Supervised Student
-# 4. MobileNetV3Small + CBAM
+# Deployed Main Supervised Model:
+# MobileNetV3Small + CBAM
 #
 # TensorFlow 2.22 / Keras 3 compatible
 # ============================================================
@@ -37,19 +34,7 @@ NUM_CLASSES = 5
 # ============================================================
 
 MODEL_FILES = {
-
-    "teacher":
-        "teacher.keras",
-
-    "student_kd":
-        "student_kd.keras",
-
-    "student_final_supervised":
-        "student_final_supervised.keras",
-
-    "student_small":
-        "MobileNetV3Small_CBAM_Keras3_compatible_v2.h5"
-
+    "student_small": "FINAL_MobileNetV3Small_CBAM.keras"
 }
 
 
@@ -58,26 +43,11 @@ MODEL_FILES = {
 # ============================================================
 
 MODEL_NAMES = {
-
-    "teacher":
-        "Hybrid DenseNet201 + InceptionV3 + CBAM",
-
-    # The Notebook-verified final supervised checkpoint is stored
-    # under the historical filename student_kd.keras.
-    "student_kd":
-        "MobileNetV3Large + CBAM (Final Selected Supervised Checkpoint)",
-
-    # Retained for comparison; it is not the hash-verified final checkpoint.
-    "student_final_supervised":
-        "MobileNetV3Large + CBAM (Alternative Supervised Checkpoint)",
-
-    "student_small":
-        "MobileNetV3Small + CBAM"
-
+    "student_small": "MobileNetV3Small + CBAM (Main Supervised Model)"
 }
 
-# Notebook-verified final checkpoint key.
-FINAL_MODEL_KEY = "student_kd"
+# The deployed Main Supervised Model is MobileNetV3Small + CBAM.
+FINAL_MODEL_KEY = "student_small"
 
 
 # ============================================================
@@ -199,7 +169,7 @@ class ChannelMaximumPoolingStudent(tf.keras.layers.Layer):
 
 # ============================================================
 # 7. KERAS 3 COMPATIBILITY LAYERS
-# Used by the patched MobileNetV3Small H5 model.
+# Registered custom layers used by the MobileNetV3Small + CBAM model.
 #
 # Original operations:
 # Add(x, 3.0)
@@ -639,51 +609,79 @@ def predict_image(model, image):
 
 # ============================================================
 # 13. NOTEBOOK-ALIGNED GRAD-CAM UTILITIES
-# Final MobileNetV3Large + CBAM checkpoint only.
+# MobileNetV3Small + CBAM
 #
-# Notebook Step 9B verified:
-#   multiply_32 -> pre-spatial-CBAM feature maps
-#   multiply_33 -> post-CBAM feature maps
-# Both outputs: (None, 10, 10, 960)
+# Follows Notebook Step 10:
+# - Select the final spatial feature map after CBAM.
+# - Compute Grad-CAM for the predicted class.
+# - Display the CBAM spatial-attention map separately.
 # ============================================================
-
-GRADCAM_LAYER_NAMES = {
-    "pre_cbam": "multiply_32",
-    "post_cbam": "multiply_33"
-}
-
 
 def build_gradcam_models(model):
     """
-    Build the two functional Grad-CAM models used in Notebook Step 9B.
-    Call this for the Notebook-verified final MobileNetV3Large + CBAM model.
+    Build Grad-CAM and CBAM spatial-attention models using the
+    automatic layer-selection procedure used in Notebook Step 10.
     """
-    gradcam_models = {}
+    spatial_candidates = []
 
-    for stage, layer_name in GRADCAM_LAYER_NAMES.items():
-
+    for layer in model.layers:
         try:
-            target_layer = model.get_layer(layer_name)
-        except ValueError as exc:
-            raise ValueError(
-                f"Grad-CAM target layer '{layer_name}' was not found. "
-                "This checkpoint may not be the Notebook-verified "
-                "MobileNetV3Large + CBAM model."
-            ) from exc
+            shape = tuple(layer.output.shape)
+            if (
+                len(shape) == 4
+                and shape[1] is not None
+                and shape[2] is not None
+                and shape[1] > 1
+                and shape[2] > 1
+                and shape[3] is not None
+                and shape[3] > 1
+            ):
+                spatial_candidates.append(layer)
+        except (AttributeError, TypeError, ValueError):
+            continue
 
-        gradcam_models[stage] = tf.keras.Model(
-            inputs=model.inputs,
-            outputs=[target_layer.output, model.output],
-            name=f"{stage}_GradCAM_Model"
+    if not spatial_candidates:
+        raise ValueError(
+            "No spatial feature layer was found for MobileNetV3Small Grad-CAM."
         )
 
-    return gradcam_models
+    target_layer = spatial_candidates[-1]
+
+    grad_model = tf.keras.Model(
+        inputs=model.inputs,
+        outputs=[target_layer.output, model.output],
+        name="MobileNetV3Small_GradCAM"
+    )
+
+    attention_candidates = [
+        layer for layer in model.layers
+        if "mobilenetv3small_spatial_attention" in layer.name.lower()
+    ]
+
+    attention_model = None
+    attention_layer_name = None
+
+    if attention_candidates:
+        attention_layer = attention_candidates[-1]
+        attention_layer_name = attention_layer.name
+        attention_model = tf.keras.Model(
+            inputs=model.inputs,
+            outputs=attention_layer.output,
+            name="CBAM_Spatial_Attention"
+        )
+
+    return {
+        "gradcam": grad_model,
+        "attention": attention_model,
+        "target_layer_name": target_layer.name,
+        "attention_layer_name": attention_layer_name
+    }
 
 
 def compute_gradcam(grad_model, image_batch, class_index):
     """
-    Compute a normalized Grad-CAM heatmap for one image and one class.
-    The procedure follows the verified Notebook Step 9B implementation.
+    Compute Grad-CAM for one image and one class using the final
+    spatial feature map selected by the Notebook's Step 10 procedure.
     """
     if not tf.is_tensor(image_batch):
         image_batch = tf.convert_to_tensor(
@@ -693,7 +691,7 @@ def compute_gradcam(grad_model, image_batch, class_index):
 
     if len(image_batch.shape) != 4 or image_batch.shape[0] != 1:
         raise ValueError(
-            "Grad-CAM expects a single preprocessed image with shape "
+            "Grad-CAM expects one preprocessed image with shape "
             "(1, 300, 300, 3)."
         )
 
@@ -706,24 +704,17 @@ def compute_gradcam(grad_model, image_batch, class_index):
         )
 
     with tf.GradientTape() as tape:
-
-        tape.watch(image_batch)
-
         feature_maps, predictions = grad_model(
             image_batch,
             training=False
         )
-
         class_score = predictions[:, int(class_index)]
 
-    gradients = tape.gradient(
-        class_score,
-        feature_maps
-    )
+    gradients = tape.gradient(class_score, feature_maps)
 
     if gradients is None:
         raise RuntimeError(
-            "Grad-CAM gradients are unavailable for the selected layer."
+            "Grad-CAM gradients are unavailable for the selected feature layer."
         )
 
     weights = tf.reduce_mean(
@@ -737,83 +728,17 @@ def compute_gradcam(grad_model, image_batch, class_index):
         axis=-1
     )
 
-    cam = tf.nn.relu(cam)
-    cam = cam[0]
-
+    cam = tf.nn.relu(cam)[0]
     cam = tf.image.resize(
         cam[..., tf.newaxis],
         IMAGE_SIZE
     )
-
-    cam = tf.squeeze(
-        cam,
-        axis=-1
-    )
+    cam = tf.squeeze(cam, axis=-1)
 
     cam_max = tf.reduce_max(cam)
     cam = cam / (cam_max + 1e-8)
 
     return np.clip(cam.numpy(), 0.0, 1.0)
-
-
-def create_gradcam_overlay(image, heatmap, alpha=0.42):
-    """
-    Create a JET-like heatmap overlay using NumPy and Pillow only.
-    No OpenCV dependency is required.
-    """
-    if isinstance(image, Image.Image):
-        original = image.convert("RGB")
-    else:
-        original = Image.fromarray(
-            np.asarray(image).astype(np.uint8)
-        ).convert("RGB")
-
-    original = original.resize(
-        IMAGE_SIZE,
-        Image.Resampling.BILINEAR
-    )
-
-    original_array = np.asarray(
-        original,
-        dtype=np.float32
-    )
-
-    heatmap = np.asarray(
-        heatmap,
-        dtype=np.float32
-    )
-
-    if heatmap.shape != IMAGE_SIZE:
-        heatmap_image = Image.fromarray(
-            np.uint8(np.clip(heatmap, 0, 1) * 255)
-        )
-        heatmap = np.asarray(
-            heatmap_image.resize(
-                IMAGE_SIZE,
-                Image.Resampling.BILINEAR
-            ),
-            dtype=np.float32
-        ) / 255.0
-
-    heatmap = np.clip(heatmap, 0.0, 1.0)
-
-    # JET-style RGB mapping.
-    red = np.clip(1.5 - np.abs(4.0 * heatmap - 3.0), 0.0, 1.0)
-    green = np.clip(1.5 - np.abs(4.0 * heatmap - 2.0), 0.0, 1.0)
-    blue = np.clip(1.5 - np.abs(4.0 * heatmap - 1.0), 0.0, 1.0)
-
-    colored_heatmap = np.stack(
-        [red, green, blue],
-        axis=-1
-    ) * 255.0
-
-    overlay = (
-        (1.0 - alpha) * original_array
-        + alpha * colored_heatmap
-    )
-
-    return np.uint8(np.clip(overlay, 0, 255))
-
 
 
 # ============================================================
